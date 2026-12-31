@@ -37,6 +37,10 @@ export const getCurrentUser = cache(async () => {
 
   if (!user) return null;
 
+  // A deactivated staff account (see setStaffActive in lib/actions/staff.ts)
+  // is treated as signed out, so an already-open session stops working too.
+  if (user.staff && !user.isActive) return null;
+
   const permissions = await getUserPermissions(user.id);
 
   return { ...user, permissions };

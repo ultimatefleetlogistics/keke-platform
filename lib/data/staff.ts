@@ -45,5 +45,18 @@ export async function getStaffById(userId: string) {
     phone: account.phone,
     jobTitle: account.staff.jobTitle ?? "",
     roles: account.roleAssignments.map((assignment) => assignment.role.name),
+    isActive: account.isActive,
+    memberships: account.roleAssignments.map((assignment) => ({
+      assignmentId: assignment.id,
+      roleId: assignment.role.id,
+      roleName: assignment.role.name,
+      isSystem: assignment.role.isSystem,
+    })),
   };
+}
+
+/** Every role, for the "add a role" dropdown on a staff member's page. */
+export async function getAllRoles() {
+  const roles = await prisma.role.findMany({ orderBy: { name: "asc" } });
+  return roles.map((role) => ({ id: role.id, name: role.name, isSystem: role.isSystem }));
 }

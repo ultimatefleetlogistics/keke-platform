@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -97,7 +98,12 @@ export default async function StaffPage() {
               <TableBody>
                 {staff.map((account) => (
                   <TableRow key={account.id}>
-                    <TableCell className="font-bold">{account.fullName}</TableCell>
+                    <TableCell className="font-bold">
+                      <span className="inline-flex items-center gap-2">
+                        {account.fullName}
+                        {account.isActive ? null : <Badge variant="bad">Access removed</Badge>}
+                      </span>
+                    </TableCell>
                     <TableCell className="text-text-soft">{account.email}</TableCell>
                     <TableCell className="text-text-soft">{account.jobTitle}</TableCell>
                     <TableCell className="text-text-soft">

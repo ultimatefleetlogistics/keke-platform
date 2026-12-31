@@ -320,3 +320,146 @@ export async function resetStaffOrAgentPassword(formData: FormData): Promise<{ e
 
   return { temporaryPassword };
 }
+
+/**
+ * Removes (or restores) a staff member's access to the platform. This is
+ * a deactivation, not a hard delete, on purpose: a staff account is
+ * referenced by payout batches, approvals and the audit log, so deleting
+ * the row would either fail or erase who did what. Deactivating sets
+ * `User.isActive` to false and bans the Supabase Auth user, so they can
+ * no longer sign in, and `getCurrentUser` treats an inactive staff
+ * account as signed out, so a session that is already open stops working
+ * on its next request too. Restoring reverses both. Gated on
+ * `staff.manage`. It refuses your own account, and refuses anyone who
+ * still holds the Admin role (take them out of the Admin role first, which
+ * has its own "last admin" protection), so the platform can never be left
+ * without a working Admin.
+ */
+export async function setStaffActive(formData: FormData): Promise<{ error?: string }> {
+  const user = await getCurrentUser();
+  if (!user) return { error: "You must be signed in." };
+  if (!user.permissions.has(PERMISSIONS.STAFF_MANAGE)) {
+    return { error: "Your role doesn't include permission to manage staff accounts." };
+  }
+
+  const userId = String(formData.get("userId") ?? "").trim();
+  const active = String(formData.get("active") ?? "") === "true";
+  if (!userId) return { error: "Missing account." };
+  if (userId === user.id) return { error: "You can't remove your own access." };
+
+  const account = await prisma.user.findUnique({
+    where: { id: userId },
+    include: { staff: true, roleAssignments: { include: { role: true } } },
+  });
+  if (!account) return { error: "That account no longer exists." };
+  if (!account.staff) return { error: "That account isn't a staff account." };
+  if (!active && account.roleAssignments.some((assignment) => assignment.role.isSystem)) {
+    return {
+      error:
+        "This person holds the Admin role. Remove them from the Admin role first (Roles & permissions), then remove their access.",
+    };
+  }
+
+  const supabaseAdmin = createSupabaseServiceRoleClient();
+  const { error: banError } = await supabaseAdmin.auth.admin.updateUserById(account.authId, {
+    ban_duration: active ? "none" : "876000h",
+  });
+  if (banError) return { error: `Could not update their sign-in access: ${banError.message}` };
+
+  await prisma.user.update({ where: { id: userId }, data: { isActive: active } });
+
+  await writeAuditLog({
+    actorUserId: user.id,
+    action: active ? "staff.reactivate" : "staff.deactivate",
+    entityType: "User",
+    entityId: userId,
+    beforeState: { isActive: account.isActive },
+    afterState: { isActive: active },
+  });
+
+  revalidatePath("/admin/settings/staff");
+  revalidatePath(`/admin/settings/staff/${userId}`);
+  return {};
+}
+
+/**
+ * Role changes from a staff member's own page. Same rules as the
+ * assign/remove actions on the Roles & permissions screen (lib/actions/
+ * rbac.ts), gated on the same `rbac.manage` permission and writing the
+ * same audit entries, but it refreshes the staff pages instead of the
+ * role page, so the change shows straight away where it was made.
+ */
+export async function assignStaffRole(formData: FormData): Promise<{ error?: string }> {
+  const user = await getCurrentUser();
+  if (!user) return { error: "You must be signed in." };
+  if (!user.permissions.has(PERMISSIONS.RBAC_MANAGE)) {
+    return { error: "Your role doesn't include permission to change roles." };
+  }
+
+  const userId = String(formData.get("userId") ?? "").trim();
+  const roleId = String(formData.get("roleId") ?? "").trim();
+  if (!userId || !roleId) return { error: "Choose a role to add." };
+
+  const [account, role] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, include: { staff: true } }),
+    prisma.role.findUnique({ where: { id: roleId } }),
+  ]);
+  if (!account?.staff) return { error: "That isn't a staff account." };
+  if (!role) return { error: "That role no longer exists." };
+
+  await prisma.roleAssignment.upsert({
+    where: { userId_roleId: { userId, roleId } },
+    update: {},
+    create: { userId, roleId },
+  });
+  await writeAuditLog({
+    actorUserId: user.id,
+    action: "role_assignment.create",
+    entityType: "Role",
+    entityId: roleId,
+    afterState: { assignedUserId: userId },
+  });
+
+  revalidatePath("/admin/settings/staff");
+  revalidatePath(`/admin/settings/staff/${userId}`);
+  revalidatePath(`/admin/settings/roles/${roleId}`);
+  return {};
+}
+
+export async function removeStaffRole(formData: FormData): Promise<{ error?: string }> {
+  const user = await getCurrentUser();
+  if (!user) return { error: "You must be signed in." };
+  if (!user.permissions.has(PERMISSIONS.RBAC_MANAGE)) {
+    return { error: "Your role doesn't include permission to change roles." };
+  }
+
+  const assignmentId = String(formData.get("assignmentId") ?? "").trim();
+  if (!assignmentId) return { error: "Missing role assignment." };
+
+  const assignment = await prisma.roleAssignment.findUnique({
+    where: { id: assignmentId },
+    include: { role: true },
+  });
+  if (!assignment) return { error: "That role was already removed." };
+
+  if (assignment.role.isSystem) {
+    const holders = await prisma.roleAssignment.count({ where: { roleId: assignment.roleId } });
+    if (holders <= 1) {
+      return { error: "Can't remove the last member of the Admin role, at least one admin must remain." };
+    }
+  }
+
+  await prisma.roleAssignment.delete({ where: { id: assignmentId } });
+  await writeAuditLog({
+    actorUserId: user.id,
+    action: "role_assignment.remove",
+    entityType: "Role",
+    entityId: assignment.roleId,
+    beforeState: { removedUserId: assignment.userId },
+  });
+
+  revalidatePath("/admin/settings/staff");
+  revalidatePath(`/admin/settings/staff/${assignment.userId}`);
+  revalidatePath(`/admin/settings/roles/${assignment.roleId}`);
+  return {};
+}

@@ -62,6 +62,7 @@ export async function authenticateApiRequest(request: Request): Promise<CurrentU
     include: { investor: true, staff: true, agent: true, driver: true },
   });
   if (!user) return null;
+  if (user.staff && !user.isActive) return null;
 
   const permissions = await getUserPermissions(user.id);
   return { ...user, permissions };
